@@ -30,10 +30,12 @@ export const POST = withApiLogging(
       const instance = await getOrCreateInstance(instanceName);
       return NextResponse.json({ instanceName, status: instance.connected ? 'open' : 'close' });
     } catch (err) {
-      return NextResponse.json(
-        { error: (err as Error).message ?? 'Failed to create instance' },
-        { status: 502 }
-      );
+      console.error('[evolution/create-instance] Failed to create instance:', err);
+      const message =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Failed to create instance';
+      return NextResponse.json({ error: message }, { status: 502 });
     }
   },
   { rateLimit: 'auth' }

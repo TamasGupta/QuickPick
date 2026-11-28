@@ -22,6 +22,49 @@ interface WhatsAppLoginProps {
 
 const RESEND_SECONDS = 60;
 
+async function postJson<T>(
+  url: string,
+  body: Record<string, unknown>,
+  fallbackError: string,
+): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  const text = await res.text();
+  let data: (T & { error?: unknown }) | null = null;
+  if (text) {
+    try {
+      data = JSON.parse(text) as T & { error?: unknown };
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!res.ok) {
+    const apiError =
+      data && typeof data.error === "string" && data.error.trim()
+        ? data.error.trim()
+        : null;
+    if (apiError) throw new Error(apiError);
+    if (res.status === 504) {
+      throw new Error("Request timed out. Please try again.");
+    }
+    if (res.status >= 500) {
+      throw new Error("WhatsApp service is temporarily unavailable. Please try again.");
+    }
+    throw new Error(fallbackError);
+  }
+
+  if (!data) {
+    throw new Error(fallbackError);
+  }
+
+  return data;
+}
+
 export function WhatsAppLogin({
   mode,
   onSwitchToEmail,
@@ -78,22 +121,20 @@ export function WhatsAppLogin({
 
     try {
       const phoneE164 = `+91${phone}`;
-      const res = await fetch("/api/auth/evolution/send-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: phoneE164, mode }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Failed to send OTP");
+      await postJson<{ ok: boolean }>(
+        "/api/auth/evolution/send-otp",
+        { phone: phoneE164, mode },
+        "Failed to send OTP",
+      );
 
+      setLoading(false);
       setStep("otp");
       startResendTimer();
     } catch (err) {
       setLoading(false);
-      setError((err as Error).message ?? "Failed to send OTP");
-    } finally {
-      // Safety net: ensure loading is reset if step didn't change
-      if (step === "phone") setLoading(false);
+      setError(
+        err instanceof Error && err.message ? err.message : "Failed to send OTP",
+      );
     }
   };
 
@@ -110,19 +151,19 @@ export function WhatsAppLogin({
 
     try {
       const phoneE164 = `+91${phone}`;
-      const res = await fetch("/api/auth/evolution/verify-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: phoneE164, code: otp }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Verification failed");
+      const data = await postJson<{ ok: boolean; userId: string }>(
+        "/api/auth/evolution/verify-otp",
+        { phone: phoneE164, code: otp },
+        "Verification failed",
+      );
 
       setVerifiedUserId(data.userId);
       await afterVerified(data.userId);
     } catch (err) {
       setLoading(false);
-      setError((err as Error).message ?? "Verification failed");
+      setError(
+        err instanceof Error && err.message ? err.message : "Verification failed",
+      );
     }
   };
 
@@ -176,18 +217,19 @@ export function WhatsAppLogin({
 
   const handleResendOtp = async () => {
     const phoneE164 = `+91${phone}`;
+    setError(null);
     setLoading(true);
     try {
-      const res = await fetch("/api/auth/evolution/send-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: phoneE164, mode }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Failed to resend OTP");
+      await postJson<{ ok: boolean }>(
+        "/api/auth/evolution/send-otp",
+        { phone: phoneE164, mode },
+        "Failed to resend OTP",
+      );
       startResendTimer();
     } catch (err) {
-      setError((err as Error).message ?? "Failed to resend OTP");
+      setError(
+        err instanceof Error && err.message ? err.message : "Failed to resend OTP",
+      );
     } finally {
       setLoading(false);
     }

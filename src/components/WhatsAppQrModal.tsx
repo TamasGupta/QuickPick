@@ -15,20 +15,52 @@ export function WhatsAppQrModal({ instanceName, onClose, onConnected }: WhatsApp
   const [error, setError] = useState<string | null>(null);
   const [pollCount, setPollCount] = useState(0);
 
+  const readJsonSafely = async <T extends { error?: unknown }>(
+    res: Response,
+    fallbackError: string,
+  ): Promise<T> => {
+    const text = await res.text();
+    let data: T | null = null;
+    if (text) {
+      try {
+        data = JSON.parse(text) as T;
+      } catch {
+        data = null;
+      }
+    }
+    if (!res.ok) {
+      const apiError =
+        data && typeof data.error === "string" && data.error.trim()
+          ? data.error.trim()
+          : null;
+      throw new Error(apiError ?? fallbackError);
+    }
+    if (!data) {
+      throw new Error(fallbackError);
+    }
+    return data;
+  };
+
   const fetchQr = async () => {
     try {
       const res = await fetch(`/api/auth/evolution/qr/${instanceName}`);
-      const data = await res.json();
+      const data = await readJsonSafely<{ qrCode?: string; error?: string }>(
+        res,
+        "Failed to load QR code",
+      );
       if (data.qrCode) setQrCode(data.qrCode);
-    } catch {
-      setError("Failed to load QR code");
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "Failed to load QR code");
     }
   };
 
   const checkStatus = async () => {
     try {
       const res = await fetch(`/api/auth/evolution/status/${instanceName}`);
-      const data = await res.json();
+      const data = await readJsonSafely<{ state?: string; error?: string }>(
+        res,
+        "Failed to check status",
+      );
       if (data.state === "open") {
         setStatus("connected");
         onConnected();

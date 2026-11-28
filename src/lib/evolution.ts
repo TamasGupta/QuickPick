@@ -33,6 +33,41 @@ interface EvolutionInstance {
   jid?: string;
 }
 
+const DEFAULT_EVOLUTION_TIMEOUT_MS = 4500;
+
+function isHtmlPayload(text: string, contentType: string | null): boolean {
+  if (contentType && contentType.toLowerCase().includes("text/html")) {
+    return true;
+  }
+  return /^\s*(<!doctype|<html|<head|<body|<title|<)/i.test(text);
+}
+
+function extractEvolutionErrorMessage(data: unknown): string | null {
+  if (!data || typeof data !== "object") {
+    return null;
+  }
+  const record = data as Record<string, unknown>;
+  for (const key of ["error", "message", "detail", "msg"]) {
+    const val = record[key];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+    if (Array.isArray(val)) {
+      const parts = val.filter((item): item is string => typeof item === "string" && Boolean(item.trim()));
+      if (parts.length > 0) {
+        return parts.join(", ");
+      }
+    }
+    if (val && typeof val === "object" && "message" in val) {
+      const nested = (val as { message?: unknown }).message;
+      if (typeof nested === "string" && nested.trim()) {
+        return nested.trim();
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Generic request helper
  */
@@ -40,43 +75,81 @@ async function evolutionFetch<T>(
   path: string,
   options: RequestInit = {},
   apiKey?: string,
+  timeoutMs = DEFAULT_EVOLUTION_TIMEOUT_MS,
 ): Promise<T> {
   const config = getEvolutionConfig();
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   const url = `${config.baseUrl}${cleanPath}`;
   const keyToUse = apiKey || config.apiKey;
 
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      apikey: keyToUse,
-      ...(options.headers || {}),
-    },
-    signal: AbortSignal.timeout(15000),
-  });
-
-  const responseText = await response.text();
-
-  let data: any = {};
-
+  let response: Response;
   try {
-    data = responseText ? JSON.parse(responseText) : {};
-  } catch {
-    data = {};
+    response = await fetch(url, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        apikey: keyToUse,
+        ...(options.headers || {}),
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      console.error(`[evolution] Request timed out (${timeoutMs}ms): ${cleanPath}`);
+      throw new Error("WhatsApp service timed out. Please try again.");
+    }
+    console.error(`[evolution] Network error calling ${cleanPath}:`, err);
+    throw new Error("Unable to reach WhatsApp service. Please try again shortly.");
+  }
+
+  const responseText = await response.text().catch(() => "");
+  const trimmed = responseText.trim();
+  const htmlResponse = isHtmlPayload(trimmed, response.headers.get("content-type"));
+
+  let data: unknown = {};
+  let jsonParseFailed = false;
+
+  if (trimmed) {
+    try {
+      data = JSON.parse(trimmed);
+    } catch {
+      jsonParseFailed = true;
+      data = {};
+    }
   }
 
   if (!response.ok) {
+    const apiMessage = extractEvolutionErrorMessage(data);
     const rawMsg =
-      typeof responseText === "string" && responseText.length < 200
-        ? responseText.trim()
+      !htmlResponse && jsonParseFailed && trimmed && trimmed.length < 200 && !trimmed.startsWith("<")
+        ? trimmed
         : null;
-    throw new Error(
-      data.error ||
-        data.message ||
-        rawMsg ||
-        `Evolution Go API error: ${response.status}`,
+    console.error(
+      `[evolution] ${cleanPath} failed with status ${response.status}:`,
+      trimmed.slice(0, 300),
     );
+    throw new Error(
+      apiMessage ||
+        rawMsg ||
+        `WhatsApp service error (${response.status}). Please try again.`,
+    );
+  }
+
+  if (trimmed && (htmlResponse || jsonParseFailed)) {
+    console.error(
+      `[evolution] ${cleanPath} returned unexpected non-JSON response (${response.status}):`,
+      trimmed.slice(0, 300),
+    );
+    throw new Error(
+      `WhatsApp service returned an invalid response (${response.status}).`,
+    );
+  }
+
+  if (data && typeof data === "object" && "error" in data && (data as { error?: unknown }).error) {
+    const okError = extractEvolutionErrorMessage({ error: (data as { error?: unknown }).error });
+    if (okError) {
+      throw new Error(okError);
+    }
   }
 
   return data as T;
@@ -86,12 +159,18 @@ async function evolutionFetch<T>(
  * Get all Evolution Go instances
  */
 async function getAllInstances(): Promise<EvolutionInstance[]> {
-  const response = await evolutionFetch<{
-    data: EvolutionInstance[];
-    message?: string;
-  }>("/instance/all");
+  const response = await evolutionFetch<
+    | EvolutionInstance[]
+    | {
+        data?: EvolutionInstance[];
+        message?: string;
+      }
+  >("/instance/all");
 
-  return response.data || [];
+  if (Array.isArray(response)) {
+    return response;
+  }
+  return Array.isArray(response?.data) ? response.data : [];
 }
 
 /**
