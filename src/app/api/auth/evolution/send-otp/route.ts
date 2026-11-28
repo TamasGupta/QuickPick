@@ -92,12 +92,12 @@ export const POST = withApiLogging(
       await sendTextMessage(instanceName, phone, bodyText);
       return NextResponse.json({ ok: true });
     } catch (err) {
-      return NextResponse.json(
-        {
-          error: (err as Error).message ?? 'Failed to send OTP',
-        },
-        { status: 502 }
-      );
+      console.error('[evolution/send-otp] Failed to send OTP:', err);
+      const message =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Failed to send OTP';
+      return NextResponse.json({ error: message }, { status: 502 });
     }
   },
   { rateLimit: 'auth' }

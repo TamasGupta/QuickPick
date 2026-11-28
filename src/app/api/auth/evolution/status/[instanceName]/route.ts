@@ -18,10 +18,12 @@ export const GET = withApiLogging(
       const status = await getInstanceStatus(instanceName);
       return NextResponse.json({ state: status.state });
     } catch (err) {
-      return NextResponse.json(
-        { error: (err as Error).message ?? 'Failed to get status' },
-        { status: 502 }
-      );
+      console.error('[evolution/status] Failed to get status:', err);
+      const message =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Failed to get status';
+      return NextResponse.json({ error: message }, { status: 502 });
     }
   },
   { rateLimit: 'auth' }

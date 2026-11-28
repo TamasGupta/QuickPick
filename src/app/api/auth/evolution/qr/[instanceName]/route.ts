@@ -18,10 +18,12 @@ export const GET = withApiLogging(
       const qr = await getInstanceQrCode(instanceName);
       return NextResponse.json({ qrCode: qr.base64, code: qr.code });
     } catch (err) {
-      return NextResponse.json(
-        { error: (err as Error).message ?? 'Failed to get QR code' },
-        { status: 502 }
-      );
+      console.error('[evolution/qr] Failed to get QR code:', err);
+      const message =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'Failed to get QR code';
+      return NextResponse.json({ error: message }, { status: 502 });
     }
   },
   { rateLimit: 'auth' }
